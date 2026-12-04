@@ -5,6 +5,7 @@ import time
 from typing import Dict
 import concurrent.futures
 
+import src.net  # noqa: F401  (TCP keepalive, before vfb_connect opens its first connection)
 from src.indexers.anat_image_query_indexer import AnatImageQueryIndexer
 from src.indexers.anat_query_indexer import AnatQueryIndexer
 from src.indexers.anat_2_ep_query_indexer import Anat2EpQueryIndexer
@@ -142,6 +143,8 @@ def main() -> None:
                 # isn't a success if the combined_index write fails.
                 future = executor.submit(update_solr_with_data, service_data)
                 future_to_indexer[future] = (indexer, indexer_name, phase, ordinal, t0)
+                # Recorded when this write finishes, not at the end of the whole run, so a restarted job skips it.
+                tracker.mark_when_done(future, phase, indexer_name, ordinal, total_pairs, t0)
                 # Proceed to the next indexer without waiting for Solr update
                 merge_to_main_index(all_data, service_data)
 
@@ -149,22 +152,8 @@ def main() -> None:
         dump_dict_to_file(all_data, os.getenv('OutputPath', BATCH_FILE_LOCATION))
 
         # Wait for all Solr updates to complete and handle exceptions
-        for future in concurrent.futures.as_completed(future_to_indexer):
-            indexer, indexer_name, phase, ordinal, t0 = future_to_indexer[future]
-            duration = time.time() - t0
-            try:
-                future.result()
-            except Exception as exc:
-                tracker.mark_failed(
-                    phase, indexer_name, ordinal, total_pairs, exc,
-                    duration_seconds=duration,
-                )
-                log.error('%r (phase=%s) generated an exception: %s' % (indexer, phase, exc))
-            else:
-                tracker.mark_completed(
-                    phase, indexer_name, ordinal, total_pairs,
-                    duration_seconds=duration,
-                )
+        # Each pair is marked completed or failed by tracker.mark_when_done as its write resolves.
+        concurrent.futures.wait(future_to_indexer)
 
     tracker.finalize(total_elapsed_seconds=time.time() - run_start)
 

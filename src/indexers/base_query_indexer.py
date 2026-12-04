@@ -9,6 +9,7 @@ from typing import Iterable, List, Dict, Generator, Optional, Set, Tuple
 from abc import ABC, abstractmethod
 
 import requests
+import src.net  # noqa: F401  (TCP keepalive on every HTTP connection, before any is opened)
 from vfb_connect.neo.neo4j_tools import Neo4jConnect, dict_cursor
 from src.vfb.vfb_query_builder.query_roller import QueryLibrary
 from src.solr_client import send_solr_docs, send_final_commit, fetch_ids_with_field, fetch_field_values
@@ -89,6 +90,14 @@ def _clear_checkpoint(path: str) -> None:
 # EXPORT_MODE=stream only: seconds APOC keeps polling one batch's export before giving up. A single slow
 # term (e.g. a large template's ROI/dataset tree on a busy server) can need more than the old fixed 7200.
 EXPORT_STREAM_TIMEOUT_SECONDS = int(os.getenv("EXPORT_STREAM_TIMEOUT", "7200"))
+
+# Client-side limits on a Neo4j request, as (connect, read) seconds for requests. Without them a request whose
+# response never comes blocks for ever (see src/net.py). The read limit is the longest gap between bytes, so it must
+# outlast the slowest query the server is allowed to run: the stream timeout plus a margin. Keepalive (src/net.py)
+# catches a dead connection in minutes; this is the backstop for a server that stays connected but never answers.
+NEO4J_CONNECT_TIMEOUT_SECONDS = int(os.getenv("NEO4J_CONNECT_TIMEOUT_SECONDS", "30"))
+NEO4J_READ_TIMEOUT_SECONDS = int(os.getenv("NEO4J_READ_TIMEOUT_SECONDS", str(EXPORT_STREAM_TIMEOUT_SECONDS + 300)))
+NEO4J_REQUEST_TIMEOUT = (NEO4J_CONNECT_TIMEOUT_SECONDS, NEO4J_READ_TIMEOUT_SECONDS)
 
 # CHANGED_IDS_FILE: append "<service>\t<id>" for every document this run writes with a different value from the
 # one already in Solr (and every newly added one), so a release can refresh downstream caches for just those ids.
@@ -458,7 +467,8 @@ class BaseQueryIndexer(ABC):
                     url=f"{self.nc.base_uri}{self.nc.commit}",
                     auth=(self.nc.usr, self.nc.pwd),
                     data=payload,
-                    headers=headers
+                    headers=headers,
+                    timeout=NEO4J_REQUEST_TIMEOUT,
                 )
                 response.raise_for_status()
                 response_json = response.json()
@@ -530,7 +540,8 @@ class BaseQueryIndexer(ABC):
                     url=f"{self.nc.base_uri}{self.nc.commit}",
                     auth=(self.nc.usr, self.nc.pwd),
                     data=payload,
-                    headers=headers
+                    headers=headers,
+                    timeout=NEO4J_REQUEST_TIMEOUT,
                 )
                 response.raise_for_status()
                 response_json = response.json()
