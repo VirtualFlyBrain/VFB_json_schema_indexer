@@ -6,6 +6,7 @@ from typing import Dict, Iterable, Optional, Sequence, Set
 
 import requests
 from requests.adapters import HTTPAdapter
+import src.net  # noqa: F401  (TCP keepalive on every HTTP connection, before the session opens one)
 
 log = logging.getLogger(__name__)
 

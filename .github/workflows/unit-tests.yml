@@ -26,4 +26,4 @@ jobs:
       - name: Run unit tests
         env:
           PYTHONPATH: .
-        run: python -m unittest src.test.solr_client_test
+        run: python -m unittest src.test.solr_client_test src.test.net_test

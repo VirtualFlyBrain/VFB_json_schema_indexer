@@ -110,6 +110,10 @@ class BaseQueryIndexerRetryTest(unittest.TestCase):
         self.assertEqual(2, mock_post.call_count)
         mock_wait.assert_called_once()
         mock_sleep.assert_called_once_with(5)
+        for call in mock_post.call_args_list:                     # no request may block for ever (src/net.py)
+            connect_timeout, read_timeout = call.kwargs["timeout"]
+            self.assertGreater(connect_timeout, 0)
+            self.assertGreater(read_timeout, 0)
 
     @patch("src.indexers.base_query_indexer.time.sleep")
     @patch("src.indexers.base_query_indexer.requests.post")
@@ -143,6 +147,10 @@ class BaseQueryIndexerRetryTest(unittest.TestCase):
         self.assertEqual(2, mock_post.call_count)
         mock_wait.assert_called_once()
         mock_sleep.assert_called_once_with(5)
+        for call in mock_post.call_args_list:                     # no request may block for ever (src/net.py)
+            connect_timeout, read_timeout = call.kwargs["timeout"]
+            self.assertGreater(connect_timeout, 0)
+            self.assertGreater(read_timeout, 0)
 
 
 if __name__ == "__main__":

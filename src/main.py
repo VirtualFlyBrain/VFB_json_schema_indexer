@@ -5,6 +5,7 @@ import time
 from typing import Dict
 import concurrent.futures
 
+import src.net  # noqa: F401  (TCP keepalive, before vfb_connect opens its first connection)
 from src.indexers.anat_image_query_indexer import AnatImageQueryIndexer
 from src.indexers.anat_query_indexer import AnatQueryIndexer
 from src.indexers.anat_2_ep_query_indexer import Anat2EpQueryIndexer
