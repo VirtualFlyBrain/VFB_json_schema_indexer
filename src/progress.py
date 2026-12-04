@@ -11,6 +11,8 @@ import datetime
 import json
 import logging
 import os
+import threading
+import time
 from typing import Any, Dict, Optional
 
 
@@ -84,6 +86,8 @@ class ProgressTracker:
     def __init__(self, path: Optional[str] = None) -> None:
         self.path = _resolve_path(path)
         self.state: Dict[str, Any] = self._empty_state()
+        # Marks arrive from the main thread and, through mark_when_done, from the Solr writer threads.
+        self._lock = threading.RLock()
 
         if os.environ.get("PROGRESS_RESET") == "1":
             try:
@@ -150,8 +154,9 @@ class ProgressTracker:
         self.state = loaded
 
     def set_total_pairs(self, total: int) -> None:
-        self.state["total_pairs"] = total
-        self._flush()
+        with self._lock:
+            self.state["total_pairs"] = total
+            self._flush()
 
     def should_skip(self, phase: str, indexer_name: str) -> bool:
         pair = self.state["pairs"].get(_pair_key(phase, indexer_name))
@@ -168,6 +173,10 @@ class ProgressTracker:
         duration_seconds: Optional[float] = None,
         error: Optional[str] = None,
     ) -> None:
+        with self._lock:
+            self._upsert_locked(phase, indexer_name, ordinal, status, duration_seconds, error)
+
+    def _upsert_locked(self, phase, indexer_name, ordinal, status, duration_seconds=None, error=None) -> None:
         key = _pair_key(phase, indexer_name)
         now = _now_iso()
         pair = self.state["pairs"].get(key) or {
@@ -228,6 +237,24 @@ class ProgressTracker:
             extra=f"error={error_str}",
         )
 
+    def mark_when_done(self, future, phase: str, indexer_name: str, ordinal: int, total: int, started: float) -> None:
+        """Record the pair as completed (or failed) as soon as its Solr write future resolves.
+
+        The marks used to be made only after every phase and indexer had finished, so a run that died part-way left
+        every pair of the long stale phase "in_progress" and a restart redid all of them (a 14 h refresh was lost
+        to a node reboot that way, 2026-12-03). ``started`` is the time.time() the pair began.
+        """
+        def record(done) -> None:
+            duration = time.time() - started
+            exc = done.exception()
+            if exc is not None:
+                self.mark_failed(phase, indexer_name, ordinal, total, exc, duration_seconds=duration)
+                log.error('%s (phase=%s) generated an exception: %s' % (indexer_name, phase, exc))
+            else:
+                self.mark_completed(phase, indexer_name, ordinal, total, duration_seconds=duration)
+
+        future.add_done_callback(record)
+
     def log_skip(self, phase: str, indexer_name: str, ordinal: int, total: int) -> None:
         log_progress(phase, ordinal, total, indexer_name, "skipped", extra="(already complete)")
 
@@ -243,9 +270,10 @@ class ProgressTracker:
             and all(p.get("status") in (STATUS_COMPLETED, STATUS_EMPTY) for p in pairs)
         )
 
-        self.state["run_status"] = RUN_COMPLETED if all_terminal else RUN_FAILED
-        self.state["run_finished_at"] = _now_iso()
-        self._flush()
+        with self._lock:
+            self.state["run_status"] = RUN_COMPLETED if all_terminal else RUN_FAILED
+            self.state["run_finished_at"] = _now_iso()
+            self._flush()
 
         log.info(
             f"[progress] run {self.state['run_status']} — "
